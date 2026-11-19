@@ -1,0 +1,8 @@
+MODULE Label45x25;
+
+REQUIRE SalesPricelistPrint, Product;
+
+// Страна происхождения — в данные печати ценников (поле nameCountryOrigin(i) в jrxml)
+EXTEND FORM printPricelist
+    PROPERTIES(i) nameCountryOrigin
+;

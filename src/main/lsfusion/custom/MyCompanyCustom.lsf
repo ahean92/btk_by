@@ -2,5 +2,6 @@ MODULE MyCompanyCustom;
 
 REQUIRE MyCompanyRu,
         PricelistImportExcel,
-        ItemDescription
+        ItemDescription,
+        Label45x25
 ;
