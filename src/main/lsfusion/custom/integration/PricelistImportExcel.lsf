@@ -6,7 +6,7 @@ categoryByName (STRING[50] name) = GROUP AGGR Category c BY name(c);
 
 importItemsFromExcel 'Импорт товаров' (){
     LOCAL category = STRING[150] (INTEGER);
-    LOCAL barcode = ISTRING[13] (INTEGER);
+    LOCAL barcode = STRING[50] (INTEGER);
     LOCAL id = ISTRING[20] (INTEGER);
     LOCAL name = STRING[200] (INTEGER);
     LOCAL uom = ISTRING[50] (INTEGER);
@@ -14,12 +14,13 @@ importItemsFromExcel 'Импорт товаров' (){
     LOCAL description = TEXT (INTEGER);
     
     LOCAL pricelist = Pricelist();
+    LOCAL row = INTEGER (Item);
+    LOCAL bc = STRING[50] (Item);
+    LOCAL owner = Item (STRING[50]);
 
     INPUT f = EXCELFILE DO {
         NEWSESSION {
 
-            // NOHEADER: буквы = позиции колонок (при HEADER колонки подбираются по порядку свойств,
-            // из-за пропущенной F цена/описание съезжали на колонку влево); '@row>=1' пропускает заголовок
             IMPORT XLS WHERE '@row>=1' FROM f TO category = A, barcode = B, id = C, name = D, uom = E, price = G, description = H;
 
             FOR INTEGER x = [GROUP MAX INTEGER i BY uom(i)](STRING[50] uom) AND NOT uomName(uom) NEW u = Uom DO {
@@ -39,31 +40,43 @@ importItemsFromExcel 'Импорт товаров' (){
                 pricelist() <- pl;
             }
             
-            FOR INTEGER i = [GROUP MAX INTEGER ii BY id(ii)](STRING[50] id) DO {
-                IF NOT item(id(i)) THEN NEW product = Product {
-                    category(product) <- categoryByName(category(i));
+            // всё ниже — пакетные операции над всем файлом сразу (построчный цикл шёл ~10 мин на 8.5 тыс. строк)
 
-                    IF barCode(barcode(i))
-                        THEN dataDefaultBarCode(product) <- barCode(barcode(i));
-                        ELSE NEW b = BarCode{
-                            id(b) <- barcode(i);
-                            item(b) <- product;
-                        }
+            // новые коды -> новые карточки
+            FOR [GROUP MAX INTEGER i BY id(i)](STRING[50] code) AND NOT item(code) NEW p = Product DO {
+                id(p) <- code;
+            }
 
-                    id(product) <- id(i);
-                    dataName(product) <- name(i);
+            // строка файла для каждой карточки (при повторе кода берётся последняя)
+            row(Item p) <- [GROUP MAX INTEGER i BY id(i)](id(p)) WHERE id(p);
 
-                    uom(product) <- uomName(uom(i));
-                }
+            // карточка с этим кодом приводится к данным прайса целиком:
+            // код в учётной базе могли отдать другому товару, старые данные не сохраняем
+            dataName(Item p) <- name(row(p)) WHERE row(p);
+            category(Item p) <- categoryByName(category(row(p))) WHERE categoryByName(category(row(p)));
+            uom(Item p) <- uomName(uom(row(p))) WHERE uomName(uom(row(p)));
+            description(Item p) <- description(row(p)) WHERE row(p);
 
-                // перезапись описания (столбец H «Информация») в любом случае
-                description(item(id(i))) <- description(i);
+            // штрихкоды: один штрихкод — одна карточка (если в файле повтор, достаётся последней строке)
+            bc(Item p) <- barcode(row(p)) WHERE row(p) AND barcode(row(p)) AND NOT barcode(row(p)) = '0';
+            owner(STRING[50] s) <- [GROUP LAST Item p ORDER row(p), p WHERE bc(p) BY bc(p)](s);
+            bc(Item p) <- NULL WHERE bc(p) AND NOT owner(bc(p)) = p;
 
-                NEW line = PricelistLine{
-                    pricelist(line) <- pricelist();
-                    item(line) <- item(id(i));
-                    price(line, priceType('retail')) <- price(i);
-                }
+            FOR bc(Item p) AND NOT barCode(bc(p)) NEW b = BarCode DO {
+                id(b) <- bc(p);
+                item(b) <- p;
+            }
+            // штрихкод мог висеть на другой карточке (прежний код товара) — переносим
+            dataDefaultBarCode(Item o) <- NULL WHERE owner(id(dataDefaultBarCode(o))) AND NOT owner(id(dataDefaultBarCode(o))) = o;
+            item(BarCode b) <- owner(id(b)) WHERE owner(id(b));
+            dataDefaultBarCode(Item p) <- barCode(bc(p)) WHERE bc(p);
+            // прочие штучные штрихкоды карточки — от прежнего товара, удаляем (упаковочные не трогаем)
+            DELETE BarCode b WHERE bc(item(b)) AND NOT id(b) = bc(item(b)) AND NOT multiple(b);
+
+            FOR row(Item p) NEW line = PricelistLine DO {
+                pricelist(line) <- pricelist();
+                item(line) <- p;
+                price(line, priceType('retail')) <- price(row(p));
             }
             
             APPLY;
