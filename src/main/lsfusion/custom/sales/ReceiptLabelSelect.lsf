@@ -1,0 +1,75 @@
+MODULE ReceiptLabelSelect;
+
+REQUIRE SalesPricelistPrintReceipt, ReceiptDone;
+
+NAMESPACE Sales;
+
+// Печать ценников из приёмки с выбором строк: вместо штатного «Прайс-лист» (печатал все строки сразу)
+// открывается диалог — шаблон сверху, строки приёмки с галочками снизу; печатаются только отмеченные.
+
+toPrintLabel 'Печатать' = DATA LOCAL BOOLEAN (ReceiptLine);
+
+priceLabel 'Цена' (ReceiptLine l, PrintPricelistType t) = priceB(priceType(t, 1), product(l), scheduledDateTime(receipt(l)));
+
+countToPrintLabel (Receipt r, PrintPricelistType t) = GROUP SUM 1 IF toPrintLabel(ReceiptLine l) AND receipt(l) = r AND matches(l, t);
+
+FORM dialogPrintLabelReceipt 'Печать ценников'
+    OBJECTS r = Receipt PANEL
+
+    OBJECTS t = PrintPricelistType
+    PROPERTIES(t) READONLY name
+    FILTERS matches(r, t)
+
+    OBJECTS l = ReceiptLine
+    PROPERTIES(l) toPrintLabel
+    PROPERTIES(l) READONLY index, nameProduct, idBarCodeProduct, idProduct, nameUom, initialDemand, done
+    PROPERTIES READONLY priceLabel(l, t)
+    ORDERS index(l)
+    FILTERS receipt(l) = r, matches(l, t)
+    FILTERGROUP toPrint
+        FILTER 'Отмеченные' toPrintLabel(l)
+;
+
+selectAllLabel 'Отметить все' (Receipt r) {
+    toPrintLabel(ReceiptLine l) <- TRUE WHERE receipt(l) = r AND [FILTER dialogPrintLabelReceipt.l](l);
+}
+dropAllLabel 'Снять все' (Receipt r) {
+    toPrintLabel(ReceiptLine l) <- NULL WHERE receipt(l) = r;
+}
+
+EXTEND FORM dialogPrintLabelReceipt
+    PROPERTIES(r) DRAW l TOOLBAR selectAllLabel, dropAllLabel
+;
+
+DESIGN dialogPrintLabelReceipt {
+    OBJECTS {
+        MOVE BOX(t) { fill = 1; }
+        MOVE BOX(l) { fill = 4; }
+    }
+}
+
+printLabelSelect 'Ценники' (Receipt r) {
+    // по умолчанию отмечены все строки — снять лишнее или «Снять все» и отметить нужные
+    toPrintLabel(ReceiptLine l) <- TRUE WHERE receipt(l) = r;
+    DIALOG dialogPrintLabelReceipt OBJECTS r = r, t INPUT DO {
+        IF NOT countToPrintLabel(r, t) THEN {
+            MESSAGE 'Не отмечено ни одной строки для печати';
+            RETURN;
+        }
+        price(PriceType pt, Item i) <- GROUP MAX priceB(pt, i, scheduledDateTime(receipt(ReceiptLine rl))) IF receipt(rl) = r AND product(rl) = i AND
+                                                 toPrintLabel(rl) AND set(t, i) AND set(t, pt);
+        print(t);
+    }
+}
+
+EXTEND FORM receipt
+    PROPERTIES(r) printLabelSelect SHOWIF countPrintPricelistTypes()
+;
+
+DESIGN receipt {
+    secondaryActions {
+        MOVE PROPERTY(printLabelSelect(r));
+    }
+    // штатная кнопка печатает все строки без выбора — прячем, чтобы не путались
+    PROPERTY(printPricelist(r)) { hide = TRUE; }
+}

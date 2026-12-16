@@ -3,5 +3,6 @@ MODULE MyCompanyCustom;
 REQUIRE MyCompanyRu,
         PricelistImportExcel,
         ItemDescription,
-        Label45x25
+        Label45x25,
+        ReceiptLabelSelect
 ;
