@@ -1,0 +1,26 @@
+MODULE SalesReportItemCode;
+
+REQUIRE SalesLedgerReport, SalesLedgerAccountReport, ReceiptCanceled;
+
+NAMESPACE Sales;
+
+// колонка «Код» товара в «Отчёте по продажам» — чтобы сводить продажи с текущими остатками по коду при ручном заказе поставщику
+idItem 'Код' (SalesLedger l) = id(item(l)) CHARWIDTH 10;
+
+// «Поставщик» продажи: поставщик последней проведённой приёмки этого товара на момент продажи
+// (если приёмка оформлена позже продажи — поставщик самой последней приёмки товара).
+// Себестоимость в отчёте — скользящая средняя по складу, т.е. закупочная цена, если товар идёт от одного поставщика.
+lastReceiptVendor (Item i, DATETIME dt) =
+    GROUP LAST vendor(ReceiptLine rl) ORDER executionDateTime(rl), rl
+        WHERE product(rl) = i AND done(rl) AND active(receipt(rl)) AND vendor(rl) AND executionDateTime(rl) <= dt;
+lastReceiptVendor (Item i) =
+    GROUP LAST vendor(ReceiptLine rl) ORDER executionDateTime(rl), rl
+        WHERE product(rl) = i AND done(rl) AND active(receipt(rl)) AND vendor(rl);
+
+vendor (SalesLedger l) = OVERRIDE lastReceiptVendor(item(l), dateTime(l)), lastReceiptVendor(item(l));
+nameVendor 'Поставщик' (SalesLedger l) = name(vendor(l)) CHARWIDTH 20;
+
+EXTEND FORM salesLedgerReport
+    PROPERTIES(l) READONLY idItem AFTER nameItem(l), nameVendor AFTER nameCustomer(l)
+    PROPERTIES(sl) READONLY idItem AFTER nameItem(sl), nameVendor AFTER nameCustomer(sl)
+;

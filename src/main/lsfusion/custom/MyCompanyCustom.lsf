@@ -4,5 +4,6 @@ REQUIRE MyCompanyRu,
         PricelistImportExcel,
         ItemDescription,
         Label45x25,
-        ReceiptLabelSelect
+        ReceiptLabelSelect,
+        SalesReportItemCode
 ;
