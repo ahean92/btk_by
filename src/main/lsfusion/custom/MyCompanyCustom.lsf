@@ -5,5 +5,6 @@ REQUIRE MyCompanyRu,
         ItemDescription,
         Label45x25,
         ReceiptLabelSelect,
-        SalesReportItemCode
+        SalesReportItemCode,
+        ReceiptPrevCost
 ;

@@ -1,0 +1,36 @@
+MODULE ReceiptPrevCost;
+
+REQUIRE ReceiptCost;
+
+NAMESPACE Inventory;
+
+// Информационные колонки в строках Приёмки рядом с «Себестоимостью» (сумма по строке):
+// себестоимость за единицу в этой приёмке и за единицу в предыдущей проведённой приёмке того же товара —
+// чтобы сразу видеть, изменилась ли закупочная цена и нужно ли править розничную цену в прайс-листе.
+
+unitCost 'Себест. за ед.' (ReceiptLine l) =
+    NUMERIC[14,2](cost(l) / (OVERRIDE done(l), initialDemand(l))) CHARWIDTH 8;
+
+// Предыдущая приёмка берётся из регистра себестоимости (ReceiptCostLedger): там уже только проведённые
+// и не отменённые строки, а товар, склад себестоимости, время, количество и сумма материализованы
+// и проиндексированы (location, product, dateTime) — без перебора всех строк приёмок с расчётом cost.
+// Условия: тот же товар и склад себестоимости, другая приёмка, ненулевые сумма и количество;
+// для проведённой приёмки — только выполненные раньше неё, для черновика — самая последняя.
+// Результат материализован, чтобы форма приёмки открывалась без пересчёта.
+prevCostLedger (ReceiptLine l) =
+    GROUP LAST ReceiptCostLedger il ORDER dateTime[InCostLedger](il), il
+        WHERE location[InCostLedger](il) = costLocation(location(receipt(l))) AND product[InCostLedger](il) = product(l)
+              AND receipt(line(il)) != receipt(l)
+              AND amount[InCostLedger](il) > 0 AND quantity[InCostLedger](il) > 0
+              AND NOT dateTime[InCostLedger](il) >= executionDateTime(l) MATERIALIZED;
+
+prevUnitCost 'Пред. себест. за ед.' (ReceiptLine l) = NUMERIC[14,2](price[InCostLedger](prevCostLedger(l))) CHARWIDTH 8;
+prevCostDate 'Дата пред. приёмки' (ReceiptLine l) = DATE(dateTime[InCostLedger](prevCostLedger(l)));
+
+prevCostChanged (ReceiptLine l) = unitCost(l) AND prevUnitCost(l) AND unitCost(l) != prevUnitCost(l);
+
+EXTEND FORM receipt
+    PROPERTIES(l) READONLY unitCost SHOWIF showCost(type(r)) BACKGROUND IF prevCostChanged(l) THEN RGB(255,238,186) AFTER cost(l)
+    PROPERTIES(l) READONLY prevUnitCost SHOWIF showCost(type(r)) AFTER unitCost(l)
+    PROPERTIES(l) READONLY prevCostDate SHOWIF showCost(type(r)) AFTER prevUnitCost(l)
+;
