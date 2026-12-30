@@ -1,0 +1,83 @@
+MODULE ReceiptRegistryRu;
+
+REQUIRE ReceiptPrint, ReceiptCost, SalesPricelistValue;
+
+NAMESPACE Inventory;
+
+// Печатная форма «Приёмки» — «Реестр розничных цен на поступивший товар», по образцу реестра клиента.
+// Печатается кнопкой «Печать» в «Приёмке», шаблон «Реестр розничных цен».
+// Себестоимость строки «Приёмки» — сумма к оплате поставщику, то есть с НДС; в реестре, как и в образце,
+// поставщик показан ценой без НДС, а НДС сверх неё считается по ставке товара.
+// Розничная цена с НДС — из последнего проведённого прайс-листа, действующего на момент печати; остальное считается от них.
+// Налог с продаж в Беларуси не применяется с 2019 года (в Налоговом кодексе его нет) — три столбца оставлены как в образце
+// и печатаются нулями, поэтому «Цена розничная» равна «Цене с НДС».
+
+// количество — полученное, а в черновике, пока не получено, — заявленное
+registryQuantity (ReceiptLine l) = OVERRIDE done(l), initialDemand(l);
+
+// Новые цены на поступивший товар вводят в прайс-лист уже после создания «Приёмки», и прайс начинается позже её даты —
+// поэтому цена берётся не на дату приёмки, а действующая сейчас.
+registryRetailPrice (ReceiptLine l) = Sales.priceB(Sales.priceType(r'retail'), product(l), currentDateTime());
+
+// ставка НДС — налог с продажи товара; у товара без ставки считается нулевой
+// (ноль — того же типа, что и ставка: целочисленный литерал в шаблон печати не приводится к числу)
+registryVatPercent (ReceiptLine l) = OVERRIDE Invoicing.salesTax(product(l)), NUMERIC[5,2](0);
+
+// розничная цена без НДС без округления — из неё считаются суммы
+registryRetailNoVatRaw (ReceiptLine l) = registryRetailPrice(l) * 100 / (100 + registryVatPercent(l));
+registryRetailNoVat (ReceiptLine l) = NUMERIC[14,2](registryRetailNoVatRaw(l));
+
+// цена поставщика без НДС за единицу — себестоимость строки (с НДС) без налога, на количество
+registrySupplierPrice (ReceiptLine l) = NUMERIC[10,2](cost(l) * 100 / (registryQuantity(l) * (100 + registryVatPercent(l))));
+
+// наценка — от цены поставщика без НДС до розничной цены без НДС, в целых процентах
+registryMarkupPercent (ReceiptLine l) =
+    ROUND((registryRetailNoVatRaw(l) - registrySupplierPrice(l)) * 100 / registrySupplierPrice(l), 0);
+
+// суммы по строке — с четырьмя знаками (для итогов) и в копейках (для печати), как в образце: итоги считаются
+// из неокруглённых сумм и могут на копейку отличаться от суммы напечатанных строк
+registryRetailAmount (ReceiptLine l) = NUMERIC[14,2](registryRetailPrice(l) * registryQuantity(l));
+registryMarkupAmountRaw (ReceiptLine l) = NUMERIC[16,4]((registryRetailNoVatRaw(l) - registrySupplierPrice(l)) * registryQuantity(l));
+registryMarkupAmount (ReceiptLine l) = NUMERIC[14,2](registryMarkupAmountRaw(l));
+registryVatAmountRaw (ReceiptLine l) = NUMERIC[16,4]((registryRetailPrice(l) - registryRetailNoVatRaw(l)) * registryQuantity(l));
+registryVatAmount (ReceiptLine l) = NUMERIC[14,2](registryVatAmountRaw(l));
+
+// к оплате поставщику — стоимость без НДС и НДС сверх неё
+registrySupplierAmount (ReceiptLine l) = NUMERIC[14,2](registrySupplierPrice(l) * registryQuantity(l));
+registrySupplierVatAmountRaw (ReceiptLine l) = NUMERIC[16,4](registrySupplierAmount(l) * registryVatPercent(l) / 100);
+registrySupplierVatAmount (ReceiptLine l) = NUMERIC[14,2](registrySupplierVatAmountRaw(l));
+
+// итоги по приёмке; округление нельзя писать внутри GROUP SUM — оно применится к каждой строке до суммирования
+registryRetailAmount (Receipt r) = GROUP SUM registryRetailAmount(ReceiptLine l) IF receipt(l) = r;
+registryMarkupAmount (Receipt r) = GROUP SUM registryMarkupAmountRaw(ReceiptLine l) IF receipt(l) = r;
+// итоги налога печатаются, только если в приёмке есть строки с соответствующими данными, а нулевыми — когда данные есть,
+// но налог вышел нулевым (GROUP SUM нулевые значения не учитывает и по одним нулям даёт NULL)
+registryRetailLines (Receipt r) = GROUP SUM 1 IF registryRetailPrice(ReceiptLine l) AND receipt(l) = r;
+registrySupplierLines (Receipt r) = GROUP SUM 1 IF registrySupplierAmount(ReceiptLine l) AND receipt(l) = r;
+registryVatAmount (Receipt r) =
+    IF registryRetailLines(r) THEN OVERRIDE (GROUP SUM registryVatAmountRaw(ReceiptLine l) IF receipt(l) = r), NUMERIC[16,4](0);
+registrySupplierAmount (Receipt r) = GROUP SUM registrySupplierAmount(ReceiptLine l) IF receipt(l) = r;
+registrySupplierVatAmount (Receipt r) =
+    IF registrySupplierLines(r) THEN OVERRIDE (GROUP SUM registrySupplierVatAmountRaw(ReceiptLine l) IF receipt(l) = r), NUMERIC[16,4](0);
+registrySupplierPayableAmount (Receipt r) = IF registrySupplierAmount(r) THEN registrySupplierAmount(r) (+) registrySupplierVatAmount(r);
+
+EXTEND FORM printReceipt
+    PROPERTIES(l) READONLY registryQuantity, registrySupplierPrice, registryMarkupPercent, registryRetailNoVat,
+                       registryVatPercent, registryRetailPrice, registryRetailAmount, registryMarkupAmount,
+                       registryVatAmount, registrySupplierAmount, registrySupplierVatAmount
+    // в штатной форме печати приёмки нет номера накладной поставщика — без него реестр выходил бы с внутренним номером приёмки
+    PROPERTIES(o) READONLY vendorReference, registryRetailAmount, registryMarkupAmount, registryVatAmount,
+                       registrySupplierAmount, registrySupplierVatAmount, registrySupplierPayableAmount
+;
+
+// Шаблон создаётся один раз — при первом старте после установки модуля; дальше пользователь правит его в настройках.
+onStarted() + {
+    IF NOT (GROUP SUM 1 IF template(ReceiptTemplate t) = r'ReceiptRegistryRu.jrxml') THEN {
+        NEW tm = ReceiptTemplate {
+            name(tm) <- 'Реестр розничных цен';
+            template(tm) <- r'ReceiptRegistryRu.jrxml';
+            in(tm, ReceiptType t) <- TRUE;
+        }
+        APPLY;
+    }
+}
