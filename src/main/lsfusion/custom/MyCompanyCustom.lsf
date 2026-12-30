@@ -7,5 +7,6 @@ REQUIRE MyCompanyRu,
         ReceiptLabelSelect,
         SalesReportItemCode,
         ReceiptPrevCost,
+        PricelistPrevPurchase,
         ReceiptRegistryRu
 ;

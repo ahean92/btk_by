@@ -1,0 +1,56 @@
+MODULE PricelistPrevPurchase;
+
+REQUIRE ReceiptCost, SalesPricelistValue;
+
+NAMESPACE Sales;
+
+// Информация в Прайс-листе, чтобы формировать новые цены рядом с исходными данными: все предыдущие закупки
+// товара — отдельной таблицей под строками (штатно видна только средняя себестоимость остатка) и последняя
+// наценка в строках — та, из которой действующая цена получена. Видны при тех же флагах у типа прайс-листа,
+// что и соседи: закупки — с «Показывать себестоимость», наценка — с «Показывать наценки».
+
+// Штатный индекс регистра начинается со склада себестоимости, а в прайс-листе склада нет — без этого индекса
+// отбор закупок по товару и времени шёл бы полным перебором регистра.
+INDEX product[InCostLedger](InCostLedger il), dateTime[InCostLedger](il), il;
+
+// Последняя наценка — записана в строке предыдущего проведённого прайс-листа, действующего на дату начала
+// этого: та же строка, из которой берётся цена «(текущая)».
+prevMarkup 'Пред. наценка, %' (PricelistLine l, PriceType t) =
+    markup(pricelistLineB(t, item(l), startDateTime(l)), t);
+
+// Колонки таблицы предыдущих закупок: дата приёмки, её номер и поставщик, склад себестоимости, количество
+// и цена за единицу.
+purchaseDate 'Дата' (ReceiptCostLedger il) = DATE(dateTime[InCostLedger](il));
+purchaseVendor 'Поставщик' (ReceiptCostLedger il) = Inventory.nameVendor(Inventory.line(il));
+purchasePrice 'Цена закупки' (ReceiptCostLedger il) = NUMERIC[14,2](price[InCostLedger](il));
+
+EXTEND FORM pricelist
+    PROPERTIES READONLY prevMarkup(l, t) COLUMNS 'p' (t) HEADER name(t) + ', % ' + '(current)'
+                           SHOWIF showMarkup(type(p), t) AFTER markup(l, t)
+
+    // Все предыдущие закупки товара текущей строки — до даты начала прайс-листа, свежие первыми. Это проведённые
+    // и не отменённые строки регистра себестоимости приёмок, по всем складам: прайс-лист общий для всех складов,
+    // и его себестоимость (overCost) тоже считается по всем складам. Таблица стоит под строками
+    // (контейнер purchases в DESIGN ниже).
+    OBJECTS il = ReceiptCostLedger
+    PROPERTIES(il) READONLY purchaseDate, Inventory.number, purchaseVendor, Inventory.nameLocation,
+                           quantity[InCostLedger], purchasePrice
+    ORDERS dateTime[InCostLedger](il) DESC
+    FILTERS product[InCostLedger](il) = item(l),
+            amount[InCostLedger](il) > 0 AND quantity[InCostLedger](il) > 0,
+            NOT dateTime[InCostLedger](il) >= startDateTime(l)
+;
+
+DESIGN pricelist {
+    lines {
+        // Высота строк : закупок = 3 : 1; контейнер с заголовком пользователь может свернуть.
+        MOVE BOX(l) { fill = 3; }
+        NEW purchases {
+            caption = 'Предыдущие закупки товара';
+            fill = 1;
+            showIf = showCost(type(p));
+            MOVE GRID(il);
+            REMOVE BOX(il);
+        }
+    }
+}
